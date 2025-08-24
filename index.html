@@ -1,0 +1,346 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>经典扫雷游戏</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .cell {
+            transition: all 0.2s;
+            user-select: none;
+        }
+        .cell:hover:not(.revealed) {
+            transform: scale(0.95);
+        }
+        @keyframes explode {
+            0% { transform: scale(1); opacity: 1; }
+            100% { transform: scale(3); opacity: 0; }
+        }
+        .exploded {
+            animation: explode 0.5s forwards;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center py-8">
+    <header class="text-center mb-6">
+        <h1 class="text-4xl font-bold text-gray-800 mb-2">经典扫雷</h1>
+        <div class="flex justify-center space-x-8">
+            <div class="bg-white rounded-lg p-3 shadow">
+                <span class="font-semibold">剩余雷数:</span>
+                <span id="mines-count" class="ml-2 text-red-600">10</span>
+            </div>
+            <div class="bg-white rounded-lg p-3 shadow">
+                <span class="font-semibold">用时:</span>
+                <span id="timer" class="ml-2 text-blue-600">0</span>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex flex-col items-center">
+        <div id="board" class="grid gap-1 bg-gray-300 p-2 rounded-lg shadow-lg mb-4"></div>
+        
+        <div class="flex space-x-4 mb-6">
+            <button id="new-game" class="bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded-lg transition">
+                <i class="fas fa-redo mr-2"></i>新游戏
+            </button>
+            <div class="bg-white rounded-lg p-2 shadow">
+                <label class="mr-2">难度:</label>
+                <select id="difficulty" class="border rounded px-2 py-1">
+                    <option value="easy">简单 (9×9, 10雷)</option>
+                    <option value="medium">中等 (16×16, 40雷)</option>
+                    <option value="hard">困难 (30×16, 99雷)</option>
+                </select>
+            </div>
+        </div>
+    </main>
+
+    <div id="game-over" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center">
+        <div class="bg-white p-8 rounded-lg text-center max-w-md">
+            <h2 id="result-message" class="text-2xl font-bold mb-4"></h2>
+            <p id="time-result" class="text-lg mb-6"></p>
+            <button id="play-again" class="bg-blue-500 hover:bg-blue-600 text-white px-6 py-2 rounded-lg transition">
+                再玩一次
+            </button>
+        </div>
+    </div>
+
+    <footer class="mt-auto text-gray-600 text-sm">
+        <p>游戏规则: 左键翻开格子，右键标记地雷。翻开所有非雷格子获胜。</p>
+    </footer>
+
+    <script>
+        // 游戏配置
+        const config = {
+            easy: { rows: 9, cols: 9, mines: 10 },
+            medium: { rows: 16, cols: 16, mines: 40 },
+            hard: { rows: 16, cols: 30, mines: 99 }
+        };
+
+        // 游戏状态
+        let gameState = {
+            board: [],
+            revealed: 0,
+            flagged: 0,
+            mines: 10,
+            gameOver: false,
+            firstClick: true,
+            startTime: 0,
+            timerInterval: null
+        };
+
+        // DOM元素
+        const boardElement = document.getElementById('board');
+        const minesCountElement = document.getElementById('mines-count');
+        const timerElement = document.getElementById('timer');
+        const newGameButton = document.getElementById('new-game');
+        const difficultySelect = document.getElementById('difficulty');
+        const gameOverModal = document.getElementById('game-over');
+        const resultMessage = document.getElementById('result-message');
+        const timeResult = document.getElementById('time-result');
+        const playAgainButton = document.getElementById('play-again');
+
+        // 初始化游戏
+        function initGame() {
+            clearInterval(gameState.timerInterval);
+            
+            const difficulty = difficultySelect.value;
+            const { rows, cols, mines } = config[difficulty];
+            
+            gameState = {
+                board: Array(rows).fill().map(() => Array(cols).fill(0)),
+                revealed: 0,
+                flagged: 0,
+                mines,
+                gameOver: false,
+                firstClick: true,
+                startTime: 0,
+                timerInterval: null
+            };
+
+            minesCountElement.textContent = mines;
+            timerElement.textContent = '0';
+            
+            renderBoard(rows, cols);
+        }
+
+        // 渲染游戏板
+        function renderBoard(rows, cols) {
+            boardElement.innerHTML = '';
+            boardElement.style.gridTemplateColumns = `repeat(${cols}, 40px)`;
+            
+            for (let row = 0; row < rows; row++) {
+                for (let col = 0; col < cols; col++) {
+                    const cell = document.createElement('div');
+                    cell.className = 'cell w-10 h-10 bg-gray-400 flex items-center justify-center font-bold cursor-pointer';
+                    cell.dataset.row = row;
+                    cell.dataset.col = col;
+                    
+                    cell.addEventListener('click', handleCellClick);
+                    cell.addEventListener('contextmenu', handleCellRightClick);
+                    
+                    boardElement.appendChild(cell);
+                }
+            }
+        }
+
+        // 生成地雷
+        function generateMines(firstRow, firstCol, rows, cols, mines) {
+            let minesPlaced = 0;
+            
+            while (minesPlaced < mines) {
+                const row = Math.floor(Math.random() * rows);
+                const col = Math.floor(Math.random() * cols);
+                
+                // 确保第一次点击的格子及其周围没有地雷
+                const isFirstClickArea = Math.abs(row - firstRow) <= 1 && Math.abs(col - firstCol) <= 1;
+                
+                if (gameState.board[row][col] !== -1 && !isFirstClickArea) {
+                    gameState.board[row][col] = -1;
+                    minesPlaced++;
+                    
+                    // 更新周围格子的数字
+                    for (let r = Math.max(0, row - 1); r <= Math.min(rows - 1, row + 1); r++) {
+                        for (let c = Math.max(0, col - 1); c <= Math.min(cols - 1, col + 1); c++) {
+                            if (gameState.board[r][c] !== -1) {
+                                gameState.board[r][c]++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 处理格子点击
+        function handleCellClick(e) {
+            if (gameState.gameOver) return;
+            
+            const cell = e.target;
+            const row = parseInt(cell.dataset.row);
+            const col = parseInt(cell.dataset.col);
+            
+            if (cell.classList.contains('revealed') || cell.classList.contains('flagged')) return;
+            
+            // 第一次点击时生成地雷
+            if (gameState.firstClick) {
+                const difficulty = difficultySelect.value;
+                const { rows, cols, mines } = config[difficulty];
+                generateMines(row, col, rows, cols, mines);
+                gameState.firstClick = false;
+                startTimer();
+            }
+            
+            revealCell(row, col);
+        }
+
+        // 处理格子右键点击（标记）
+        function handleCellRightClick(e) {
+            e.preventDefault();
+            
+            if (gameState.gameOver || gameState.firstClick) return;
+            
+            const cell = e.target;
+            const row = parseInt(cell.dataset.row);
+            const col = parseInt(cell.dataset.col);
+            
+            if (cell.classList.contains('revealed')) return;
+            
+            if (cell.classList.contains('flagged')) {
+                cell.classList.remove('flagged', 'text-red-600');
+                cell.innerHTML = '';
+                gameState.flagged--;
+            } else {
+                cell.classList.add('flagged', 'text-red-600');
+                cell.innerHTML = '<i class="fas fa-flag"></i>';
+                gameState.flagged++;
+            }
+            
+            updateMinesCount();
+        }
+
+        // 翻开格子
+        function revealCell(row, col) {
+            const difficulty = difficultySelect.value;
+            const { rows, cols } = config[difficulty];
+            const cell = document.querySelector(`[data-row="${row}"][data-col="${col}"]`);
+            
+            if (!cell || cell.classList.contains('revealed') || cell.classList.contains('flagged')) return;
+            
+            const value = gameState.board[row][col];
+            
+            if (value === -1) {
+                // 踩到地雷
+                cell.classList.add('bg-red-500', 'exploded');
+                cell.innerHTML = '<i class="fas fa-bomb"></i>';
+                gameOver(false);
+                return;
+            }
+            
+            cell.classList.add('revealed', 'bg-gray-200');
+            gameState.revealed++;
+            
+            if (value > 0) {
+                cell.textContent = value;
+                cell.classList.add(getNumberColorClass(value));
+            } else {
+                // 如果是空白格子，自动翻开周围的格子
+                for (let r = Math.max(0, row - 1); r <= Math.min(rows - 1, row + 1); r++) {
+                    for (let c = Math.max(0, col - 1); c <= Math.min(cols - 1, col + 1); c++) {
+                        if (r !== row || c !== col) {
+                            revealCell(r, c);
+                        }
+                    }
+                }
+            }
+            
+            // 检查是否获胜
+            checkWin();
+        }
+
+        // 获取数字颜色类
+        function getNumberColorClass(num) {
+            const colors = [
+                '',         // 0
+                'text-blue-600', // 1
+                'text-green-600', // 2
+                'text-red-600',  // 3
+                'text-purple-800', // 4
+                'text-yellow-600', // 5
+                'text-teal-600',  // 6
+                'text-black',     // 7
+                'text-gray-600'   // 8
+            ];
+            return colors[num];
+        }
+
+        // 更新剩余雷数显示
+        function updateMinesCount() {
+            minesCountElement.textContent = gameState.mines - gameState.flagged;
+        }
+
+        // 开始计时器
+        function startTimer() {
+            gameState.startTime = Date.now();
+            gameState.timerInterval = setInterval(() => {
+                const elapsed = Math.floor((Date.now() - gameState.startTime) / 1000);
+                timerElement.textContent = elapsed;
+            }, 1000);
+        }
+
+        // 检查是否获胜
+        function checkWin() {
+            const difficulty = difficultySelect.value;
+            const { rows, cols, mines } = config[difficulty];
+            const totalCells = rows * cols;
+            
+            if (gameState.revealed === totalCells - mines) {
+                gameOver(true);
+            }
+        }
+
+        // 游戏结束
+        function gameOver(isWin) {
+            clearInterval(gameState.timerInterval);
+            gameState.gameOver = true;
+            
+            const difficulty = difficultySelect.value;
+            const { rows, cols } = config[difficulty];
+            const elapsed = Math.floor((Date.now() - gameState.startTime) / 1000);
+            
+            // 显示所有地雷
+            if (!isWin) {
+                for (let row = 0; row < rows; row++) {
+                    for (let col = 0; col < cols; col++) {
+                        if (gameState.board[row][col] === -1) {
+                            const cell = document.querySelector(`[data-row="${row}"][data-col="${col}"]`);
+                            if (cell && !cell.classList.contains('flagged')) {
+                                cell.classList.add('revealed', 'bg-gray-200');
+                                cell.innerHTML = '<i class="fas fa-bomb"></i>';
+                            }
+                        }
+                    }
+                }
+            }
+            
+            // 显示游戏结果
+            resultMessage.textContent = isWin ? '恭喜你赢了！' : '很遗憾，你输了！';
+            resultMessage.className = `text-2xl font-bold mb-4 ${isWin ? 'text-green-600' : 'text-red-600'}`;
+            timeResult.textContent = `用时: ${elapsed}秒`;
+            gameOverModal.classList.remove('hidden');
+        }
+
+        // 事件监听
+        newGameButton.addEventListener('click', initGame);
+        playAgainButton.addEventListener('click', () => {
+            gameOverModal.classList.add('hidden');
+            initGame();
+        });
+        difficultySelect.addEventListener('change', initGame);
+
+        // 初始化游戏
+        initGame();
+    </script>
+</body>
+</html>
